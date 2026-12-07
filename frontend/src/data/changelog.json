@@ -1,5 +1,47 @@
 [
   {
+    "version": "1.1.0",
+    "date": "2026-12-07",
+    "sections": [
+      {
+        "type": "Added",
+        "items": [
+          "Per-user bank import through Enable Banking (PSD2 open banking): each user stores their own application credentials (private key encrypted at rest), connects a bank, syncs on demand or daily, and can reconnect or disconnect at any time.",
+          "Choose which Moneto account receives each bank account (before its first sync); a renewed consent reuses the same accounts.",
+          "Bank transactions are aligned with manual entries, CSV imports and recurring transactions instead of being duplicated; movements between your own connected accounts become transfers.",
+          "Source badges («Banca»/«CSV») in transaction lists; source and reconciled fields in the transactions API.",
+          "About page with the app version and the release notes.",
+          "Database migrations 012–016."
+        ]
+      },
+      {
+        "type": "Security",
+        "items": [
+          "Fixed a missing ownership check: transactions, recurring transactions and CSV import accepted account or category IDs belonging to another user.",
+          "Session revocation (token_version): password change, password reset and the new /auth/logout invalidate issued tokens.",
+          "Rate limiting on authentication endpoints.",
+          "MFA secrets and Enable Banking private keys encrypted at rest.",
+          "Scheduled jobs protected by a database lock, so they run once with several workers."
+        ]
+      },
+      {
+        "type": "Changed",
+        "items": [
+          "Recurring transactions: at most 400 occurrences per recurrence in one run.",
+          "Transfers are aggregated in SQL when computing balances; new indexes on transactions.",
+          "scripts/release.sh closes the [Unreleased] section and keeps every version file in step; the version is baked into the backend image."
+        ]
+      },
+      {
+        "type": "Testing",
+        "items": [
+          "pytest suite and GitHub Actions CI (backend tests, frontend type-check and build).",
+          "Project documentation in doc/."
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.0.1",
     "date": "2026-08-20",
     "sections": [
