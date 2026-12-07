@@ -35,7 +35,7 @@ The app is published on port 6080. Restrict that port to your reverse proxy with
 2. `git pull`
 3. Run the `build`, `up -d` and `alembic upgrade head` commands above.
 
-`scripts/deploy.sh` pulls, builds and restarts, but does **not** pass `--env-file .env.prod` and does **not** run migrations.
+Or run `./scripts/deploy.sh`, which does all of it: pull, build, database backup (`backups/pre_deploy_*.sql.gz`, not pruned by it), migrations, restart and health check. It uses `sudo` for Docker if your user cannot reach it.
 
 ## Backup and restore
 
