@@ -1,12 +1,21 @@
 import secrets
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete
 from sqlalchemy.orm import selectinload
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
 from app.core.config import settings
+from app.core.ratelimit import (
+    FORGOT_PASSWORD_LIMIT,
+    LOGIN_LIMIT,
+    REGISTER_LIMIT,
+    RESEND_LIMIT,
+    RESET_PASSWORD_LIMIT,
+    check_rate_limit,
+    client_ip,
+)
 from app.db.session import get_db
 from app.models.user import User
 from app.models.account import Account
@@ -162,8 +171,8 @@ class UpdateUserRoleRequest(BaseModel):
 
 def _tokens(user: User, remember_me: bool = False) -> TokenResponse:
     return TokenResponse(
-        access_token=create_access_token(str(user.id), remember_me=remember_me),
-        refresh_token=create_refresh_token(str(user.id), remember_me=remember_me),
+        access_token=create_access_token(str(user.id), remember_me=remember_me, token_version=user.token_version or 1),
+        refresh_token=create_refresh_token(str(user.id), remember_me=remember_me, token_version=user.token_version or 1),
     )
 
 
@@ -193,7 +202,8 @@ async def registration_open(db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/register", response_model=TokenResponse, status_code=201)
-async def register(data: UserCreate, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+async def register(data: UserCreate, request: Request, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    check_rate_limit(f"register:{client_ip(request)}", *REGISTER_LIMIT)
     # Controlla se esistono già utenti
     count_result = await db.execute(select(User))
     has_users = count_result.scalars().first() is not None
@@ -249,7 +259,8 @@ async def register(data: UserCreate, background_tasks: BackgroundTasks, db: Asyn
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    check_rate_limit(f"login:{client_ip(request)}", *LOGIN_LIMIT)
     result = await db.execute(select(User).where(User.email == data.email))
     user = result.scalar_one_or_none()
     if not user or not pwd_context.verify(data.password, user.hashed_password):
@@ -266,17 +277,28 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh_token(body: RefreshRequest):
+async def refresh_token(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     """Rinnova l'access token usando il refresh token.
-    Il flag `rem` nel refresh token propaga automaticamente remember_me."""
+    Il flag `rem` nel refresh token propaga automaticamente remember_me.
+    Il refresh token viene rifiutato se la sessione è stata revocata
+    (token_version non corrispondente)."""
     payload = decode_token(body.refresh_token)
     if payload.get("type") != "refresh" or not payload.get("sub"):
         raise HTTPException(status_code=401, detail="Refresh token non valido")
     user_id: str = payload["sub"]
     remember_me: bool = bool(payload.get("rem", False))
+    token_version = int(payload.get("tv", 1))
+
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=401, detail="Utente non trovato")
+    if (user.token_version or 1) != token_version:
+        raise HTTPException(status_code=401, detail="Sessione non più valida")
+
     return TokenResponse(
-        access_token=create_access_token(user_id, remember_me=remember_me),
-        refresh_token=create_refresh_token(user_id, remember_me=remember_me),
+        access_token=create_access_token(user_id, remember_me=remember_me, token_version=token_version),
+        refresh_token=create_refresh_token(user_id, remember_me=remember_me, token_version=token_version),
     )
 
 
@@ -355,10 +377,12 @@ async def verify_email(data: VerifyEmailRequest, db: AsyncSession = Depends(get_
 
 @router.post("/resend-verification")
 async def resend_verification(
+    request: Request,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    check_rate_limit(f"resend:{current_user.id}", *RESEND_LIMIT)
     if current_user.email_verified:
         return {"detail": "Email già verificata"}
 
@@ -374,9 +398,11 @@ async def resend_verification(
 @router.post("/forgot-password")
 async def forgot_password(
     data: ForgotPasswordRequest,
+    request: Request,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
+    check_rate_limit(f"forgot:{client_ip(request)}", *FORGOT_PASSWORD_LIMIT)
     result = await db.execute(select(User).where(User.email == data.email))
     user = result.scalar_one_or_none()
     if user:
@@ -389,7 +415,8 @@ async def forgot_password(
 
 
 @router.post("/reset-password")
-async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+async def reset_password(data: ResetPasswordRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    check_rate_limit(f"reset:{client_ip(request)}", *RESET_PASSWORD_LIMIT)
     result = await db.execute(select(User).where(User.reset_token == data.token))
     user = result.scalar_one_or_none()
     if not user or not user.reset_token_expires or user.reset_token_expires < datetime.now(timezone.utc):
@@ -398,13 +425,15 @@ async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(
     user.hashed_password = pwd_context.hash(data.new_password)
     user.reset_token = None
     user.reset_token_expires = None
+    # Revoca tutte le sessioni attive dopo il reset
+    user.token_version = (user.token_version or 1) + 1
     await db.commit()
     return {"detail": "Password aggiornata con successo"}
 
 
 # ── Cambio password ────────────────────────────────────────────────────────────
 
-@router.post("/change-password")
+@router.post("/change-password", response_model=TokenResponse)
 async def change_password(
     data: ChangePasswordRequest,
     db: AsyncSession = Depends(get_db),
@@ -414,8 +443,23 @@ async def change_password(
         raise HTTPException(status_code=401, detail="Password attuale non corretta")
 
     current_user.hashed_password = pwd_context.hash(data.new_password)
+    # Revoca le altre sessioni; la sessione corrente viene rigenerata subito
+    # e restituita nella risposta così l'utente non deve rifare il login.
+    current_user.token_version = (current_user.token_version or 1) + 1
     await db.commit()
-    return {"detail": "Password aggiornata con successo"}
+    await db.refresh(current_user)
+    return _tokens(current_user, remember_me=False)
+
+
+@router.post("/logout", status_code=204)
+async def logout(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoca tutte le sessioni dell'utente (il frontend scarta i token locali)."""
+    current_user.token_version = (current_user.token_version or 1) + 1
+    await db.commit()
+    return None
 
 
 # ── Amministrazione ───────────────────────────────────────────────────────────

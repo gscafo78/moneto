@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
 
 from app.core.security import get_current_user
+from app.services.ownership import check_owned_ids
 from app.db.session import get_db
 from app.models.account import Account
 from app.models.transaction import Transaction
@@ -49,6 +50,8 @@ class TransactionOut(BaseModel):
     note: Optional[str]
     date: datetime
     voucher_quantity: Optional[int] = None
+    source: str = "manual"
+    reconciled: bool = False
 
 
 def _out(t: Transaction) -> TransactionOut:
@@ -62,6 +65,8 @@ def _out(t: Transaction) -> TransactionOut:
         note=t.note,
         date=t.date,
         voucher_quantity=t.voucher_quantity,
+        source=t.source or "manual",
+        reconciled=bool(t.reconciled),
     )
 
 
@@ -116,18 +121,22 @@ async def create_transaction(
     if data.type == "transfer" and data.to_account_id == data.account_id:
         raise HTTPException(status_code=422, detail="Il conto di prelievo e di destinazione devono essere diversi")
 
+    ids = await check_owned_ids(db, user.id, {
+        "account_id": data.account_id,
+        "to_account_id": data.to_account_id if data.type == "transfer" else None,
+        "category_id": data.category_id,
+    })
+
     tx_date = data.date or datetime.utcnow()
     amount = data.amount
     if data.voucher_quantity is not None:
-        account = await _get_account_for_user(db, data.account_id, user.id)
+        account = await _get_account_for_user(db, ids["account_id"], user.id)
         if account and account.meal_voucher_value is not None:
             amount = float(Decimal(data.voucher_quantity) * account.meal_voucher_value)
 
     tx = Transaction(
         user_id=user.id,
-        account_id=data.account_id,
-        to_account_id=data.to_account_id if data.type == "transfer" else None,
-        category_id=data.category_id,
+        **ids,
         amount=amount,
         type=data.type,
         note=data.note,
@@ -154,10 +163,10 @@ async def update_transaction(
     if not tx:
         raise HTTPException(status_code=404, detail="Transazione non trovata")
 
-    update_data = data.model_dump(exclude_unset=True)
+    update_data = await check_owned_ids(db, user.id, data.model_dump(exclude_unset=True))
 
     if "voucher_quantity" in update_data and update_data["voucher_quantity"] is not None:
-        account_id = update_data.get("account_id", str(tx.account_id))
+        account_id = update_data.get("account_id", tx.account_id)
         account = await _get_account_for_user(db, account_id, user.id)
         if account and account.meal_voucher_value is not None:
             update_data["amount"] = float(Decimal(update_data["voucher_quantity"]) * account.meal_voucher_value)

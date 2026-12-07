@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_user
+from app.services.ownership import check_owned_ids
 from app.db.session import get_db
 from app.models.recurring_transaction import RecurringTransaction
 from app.models.user import User
@@ -95,7 +96,8 @@ async def create_recurring(
 ):
     if data.frequency not in INTERVALS:
         raise HTTPException(status_code=400, detail="Frequenza non valida")
-    rt = RecurringTransaction(**data.model_dump(), user_id=user.id)
+    values = await check_owned_ids(db, user.id, data.model_dump())
+    rt = RecurringTransaction(**values, user_id=user.id)
     db.add(rt)
     await db.commit()
     await db.refresh(rt)
@@ -110,7 +112,8 @@ async def update_recurring(
     user: User = Depends(get_current_user),
 ):
     rt = await _get_recurring(db, recurring_id, user.id)
-    for field, value in data.model_dump(exclude_none=True).items():
+    values = await check_owned_ids(db, user.id, data.model_dump(exclude_none=True))
+    for field, value in values.items():
         setattr(rt, field, value)
     await db.commit()
     await db.refresh(rt)

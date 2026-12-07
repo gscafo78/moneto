@@ -55,6 +55,9 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 
   logout: () => {
+    // Revoca le sessioni sul server (best effort: il redirect può anticipare
+    // la risposta, ma i token locali vengono scartati comunque)
+    void authApi.logout().catch(() => {})
     clearTokens()
     set({ user: null })
     window.location.href = '/login'

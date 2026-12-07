@@ -4,8 +4,10 @@ from dateutil.relativedelta import relativedelta
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.bank_connection import EnableBankingUserSettings
 from app.models.recurring_transaction import RecurringTransaction
 from app.models.transaction import Transaction
+from app.services.enablebanking_sync import find_unclaimed_bank_match
 from app.services.holidays import next_business_day
 
 INTERVALS = {
@@ -14,6 +16,11 @@ INTERVALS = {
     "bimonthly": relativedelta(months=2),
     "quarterly": relativedelta(months=3),
 }
+
+# Limite di occorrenze generate per singola ricorrenza in un run: una ricorrenza
+# molto arretrata (start_date anni fa) non deve generare migliaia di transazioni
+# in un'unica transazione DB
+MAX_OCCURRENCES_PER_RUN = 400
 
 # Chiave arbitraria per il lock Postgres che serializza process_due_recurring tra i
 # worker uvicorn: senza, due worker che eseguono il job nello stesso istante (es. al
@@ -47,7 +54,19 @@ async def process_due_recurring(db: AsyncSession) -> None:
     )
     recurrences = result.scalars().all()
 
+    # Utenti con Enable Banking abilitato e credenziali presenti: solo per le
+    # loro ricorrenze ha senso cercare transazioni bancarie corrispondenti
+    eb_result = await db.execute(
+        select(EnableBankingUserSettings.user_id).where(
+            EnableBankingUserSettings.enabled == True,  # noqa: E712
+            EnableBankingUserSettings.app_id.isnot(None),
+            EnableBankingUserSettings.private_key_encrypted.isnot(None),
+        )
+    )
+    eb_user_ids = {row for row in eb_result.scalars() if row}
+
     for rt in recurrences:
+        occurrences = 0
         while True:
             raw = next_raw_date(rt)
             if raw is None:
@@ -55,6 +74,25 @@ async def process_due_recurring(db: AsyncSession) -> None:
             shifted = next_business_day(raw)
             if shifted > today:
                 break
+            occurrences += 1
+            if occurrences > MAX_OCCURRENCES_PER_RUN:
+                # Ricorrenza molto arretrata: il recupero viene completato nei
+                # run successivi (last_run_date è già stato aggiornato)
+                break
+
+            # Allineamento Enable Banking: se la somma è già stata pagata in
+            # banca e la transazione bancaria è stata importata (e non è ancora
+            # stata consumata da un altro allineamento), non generare il
+            # doppione: marca la transazione bancaria come allineata e porta
+            # avanti la ricorrenza.
+            if rt.user_id in eb_user_ids:
+                bank_match = await find_unclaimed_bank_match(
+                    db, rt.account_id, rt.amount, rt.type, shifted, rt.description
+                )
+                if bank_match is not None:
+                    bank_match.reconciled = True
+                    rt.last_run_date = raw
+                    continue
 
             tx = Transaction(
                 user_id=rt.user_id,

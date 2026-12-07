@@ -99,7 +99,19 @@ export default function TransactionItem({ tx, categoryMap, accountMap, onDelete,
 
           {/* Info */}
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium text-white truncate">{label}</p>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <p className="text-sm font-medium text-white truncate">{label}</p>
+              {tx.source === 'enable_banking' && (
+                <span className="flex-shrink-0 text-[9px] font-semibold uppercase tracking-wide text-brand bg-brand/15 rounded px-1 py-px">
+                  Banca
+                </span>
+              )}
+              {tx.source === 'csv' && (
+                <span className="flex-shrink-0 text-[9px] font-semibold uppercase tracking-wide text-white/40 bg-white/10 rounded px-1 py-px">
+                  CSV
+                </span>
+              )}
+            </div>
             <p className="text-xs text-white/30 truncate">
               {acc?.name ?? '—'}{tx.note ? ` · ${tx.note}` : ''}
             </p>

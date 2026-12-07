@@ -4,8 +4,9 @@ from pydantic_settings import BaseSettings
 from typing import List
 
 # Priorità: variabile d'ambiente APP_VERSION (impostata via docker-compose) →
-# file VERSION nella root del repo (funziona in locale / dev senza Docker) → fallback
-_VERSION_FILE = Path(__file__).parents[3] / "VERSION"
+# file backend/VERSION (incluso nell'immagine; copia di VERSION in root, allineata
+# da scripts/release.sh) → fallback
+_VERSION_FILE = Path(__file__).parents[2] / "VERSION"
 APP_VERSION: str = (
     os.environ.get("APP_VERSION")
     or (_VERSION_FILE.read_text().strip() if _VERSION_FILE.exists() else None)
@@ -43,6 +44,29 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = "Moneto <no-reply@moneto.app>"
     SMTP_TLS: bool = True
+
+    # Chiave Fernet (base64, 32 byte) per cifrare a riposo i segreti degli
+    # utenti (segreti TOTP MFA e chiavi private Enable Banking).
+    # Vuota → derivata da SECRET_KEY (cambiando SECRET_KEY i segreti esistenti
+    # smettono di essere leggibili: impostare una chiave fissa in prod)
+    TOTP_ENCRYPTION_KEY: str = ""
+
+    # ── Enable Banking (import conto bancario, per utente) ──────────────────
+    # L'abilitazione e le credenziali (app ID + chiave privata) sono per utente:
+    # si inseriscono in Impostazioni → Enable Banking e vengono cifrate a riposo
+    # nel DB. Restano solo i parametri generali del servizio.
+    # URL di callback autorizzato nella registrazione dell'app su enablebanking.com.
+    # Vuoto → derivato da FRONTEND_URL + /api/v1/enablebanking/callback
+    ENABLE_BANKING_REDIRECT_URL: str = ""
+    # Paese predefinito per la ricerca delle banche (ISO 3166-1 alpha-2)
+    ENABLE_BANKING_COUNTRY: str = "IT"
+    # Durata del consenso AIS richiesto alla banca (giorni; max 180 per PSD2)
+    ENABLE_BANKING_CONSENT_DAYS: int = 90
+    # Profondità iniziale dello storico importato alla prima sincronizzazione (giorni)
+    ENABLE_BANKING_SYNC_DAYS: int = 90
+    # Se True, il backend sincronizza automaticamente tutte le connessioni attive
+    # una volta al giorno (job scheduler poco prima della generazione ricorrenze)
+    ENABLE_BANKING_AUTO_SYNC: bool = False
 
     class Config:
         env_file = ".env"

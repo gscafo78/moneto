@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel
+from app.core.ratelimit import MFA_VERIFY_LIMIT, check_rate_limit, client_ip
+from app.core.crypto import decrypt_secret, encrypt_secret, is_encrypted
 from app.db.session import get_db
 from app.models.user import User
 from app.core.security import (
@@ -46,8 +48,9 @@ async def _get_user_by_id(db: AsyncSession, user_id: str) -> User:
 # ── Endpoints ──────────────────────────────────────────────────────────────────
 
 @router.post("/verify", response_model=TokenResponse)
-async def verify(body: MfaVerifyRequest, db: AsyncSession = Depends(get_db)):
+async def verify(body: MfaVerifyRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Step 2 del login: verifica il codice TOTP e restituisce i token definitivi."""
+    check_rate_limit(f"mfa-verify:{client_ip(request)}", *MFA_VERIFY_LIMIT)
     payload = decode_token(body.session_token)
     if payload.get("type") != "mfa_session" or not payload.get("sub"):
         raise HTTPException(status_code=401, detail="Session token non valido")
@@ -57,12 +60,19 @@ async def verify(body: MfaVerifyRequest, db: AsyncSession = Depends(get_db)):
     if not user.totp_enabled or not user.totp_secret:
         raise HTTPException(status_code=400, detail="MFA non attivo su questo account")
 
-    if not verify_code(user.totp_secret, body.code):
+    secret = decrypt_secret(user.totp_secret)
+    if not verify_code(secret, body.code):
         raise HTTPException(status_code=401, detail="Codice non valido")
 
+    # Lazy migration: segreto legacy in chiaro → cifrato alla prima verifica riuscita
+    if not is_encrypted(user.totp_secret):
+        user.totp_secret = encrypt_secret(secret)
+        await db.commit()
+
+    tv = user.token_version or 1
     return TokenResponse(
-        access_token=create_access_token(str(user.id), remember_me=body.remember_me),
-        refresh_token=create_refresh_token(str(user.id), remember_me=body.remember_me),
+        access_token=create_access_token(str(user.id), remember_me=body.remember_me, token_version=tv),
+        refresh_token=create_refresh_token(str(user.id), remember_me=body.remember_me, token_version=tv),
     )
 
 
@@ -71,10 +81,10 @@ async def setup(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Genera un nuovo secret TOTP e lo salva (totp_enabled rimane False).
+    """Genera un nuovo secret TOTP e lo salva cifrato (totp_enabled rimane False).
     Il frontend mostra il QR all'utente; poi chiama /enable con il primo codice."""
     secret = generate_secret()
-    current_user.totp_secret = secret
+    current_user.totp_secret = encrypt_secret(secret)
     await db.commit()
     return MfaSetupOut(
         secret=secret,
@@ -91,8 +101,11 @@ async def enable(
     """Attiva il 2FA dopo che l'utente ha scansionato il QR e inserito il primo codice."""
     if not current_user.totp_secret:
         raise HTTPException(status_code=400, detail="Esegui prima /auth/mfa/setup")
-    if not verify_code(current_user.totp_secret, body.code):
+    secret = decrypt_secret(current_user.totp_secret)
+    if not verify_code(secret, body.code):
         raise HTTPException(status_code=401, detail="Codice non valido")
+    if not is_encrypted(current_user.totp_secret):
+        current_user.totp_secret = encrypt_secret(secret)
     current_user.totp_enabled = True
     await db.commit()
     return {"detail": "MFA attivato"}
@@ -107,7 +120,7 @@ async def disable(
     """Disattiva il 2FA dopo verifica del codice corrente."""
     if not current_user.totp_enabled or not current_user.totp_secret:
         raise HTTPException(status_code=400, detail="MFA non attivo")
-    if not verify_code(current_user.totp_secret, body.code):
+    if not verify_code(decrypt_secret(current_user.totp_secret), body.code):
         raise HTTPException(status_code=401, detail="Codice non valido")
     current_user.totp_enabled = False
     current_user.totp_secret = None

@@ -13,6 +13,7 @@ from app.db.session import get_db
 from app.models.category import Category
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.services.ownership import check_owned_ids
 from app.services.csv_import import (
     compute_import_hash,
     decode_csv_bytes,
@@ -122,6 +123,10 @@ async def confirm_mediobanca(
 ):
     account = await _get_account(db, data.account_id, user.id)
 
+    # Tutte le categorie vanno verificate prima di scrivere qualsiasi riga
+    for category_id in {row.category_id for row in data.rows if row.category_id}:
+        await check_owned_ids(db, user.id, {"category_id": category_id})
+
     rows_with_hashes = []
     for row in data.rows:
         amount = Decimal(str(row.amount))
@@ -148,6 +153,7 @@ async def confirm_mediobanca(
             date=tx_datetime,
             import_hash=row_hash,
             is_reconciliation=False,
+            source="csv",
         )
         db.add(tx)
         imported += 1

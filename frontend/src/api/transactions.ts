@@ -12,6 +12,8 @@ export interface Transaction {
   note: string | null
   date: string
   voucher_quantity?: number | null
+  source?: 'manual' | 'csv' | 'enable_banking' | string
+  reconciled?: boolean
 }
 
 export interface TransactionCreate {

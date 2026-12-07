@@ -1,108 +1,65 @@
 #!/usr/bin/env bash
-# Automatizza il bump di versione, il tag git e l'aggiornamento del CHANGELOG.
-# Uso: ./scripts/release.sh <patch|minor|major>
+# Prepare a release: bump the version everywhere and close the [Unreleased]
+# section of CHANGELOG.md. It does not commit or tag (see the printed steps).
 #
-# Passi eseguiti:
-#   1. Legge la versione corrente da VERSION
-#   2. Calcola la nuova versione (patch / minor / major)
-#   3. Aggiorna VERSION
-#   4. Sincronizza "version" in frontend/package.json
-#   5. Aggiorna APP_VERSION in .env (file letto da docker-compose per la
-#      sostituzione delle variabili — non .env.prod, che viene solo passato
-#      come env_file al container e non partecipa all'interpolazione ${...})
-#   6. Inserisce intestazione vuota in CHANGELOG.md pronta per essere riempita
-#   7. Crea il commit e il tag git
-
+# Usage: ./scripts/release.sh <patch|minor|major>
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION_FILE="$ROOT_DIR/VERSION"
-CHANGELOG_FILE="$ROOT_DIR/CHANGELOG.md"
-PKG_FILE="$ROOT_DIR/frontend/package.json"
-ENV_FILE="$ROOT_DIR/.env"
+cd "$ROOT_DIR"
 
-# ── validazione argomento ────────────────────────────────────────────────────
 BUMP="${1:-}"
 if [[ "$BUMP" != "patch" && "$BUMP" != "minor" && "$BUMP" != "major" ]]; then
-  echo "Uso: $0 <patch|minor|major>"
+  echo "Usage: $0 <patch|minor|major>" >&2
   exit 1
 fi
 
-# ── versione corrente ─────────────────────────────────────────────────────────
-CURRENT="$(cat "$VERSION_FILE" | tr -d '[:space:]')"
+CURRENT="$(tr -d '[:space:]' < VERSION)"
 IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
-
-# ── calcolo nuova versione ────────────────────────────────────────────────────
 case "$BUMP" in
   major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
   minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
   patch) PATCH=$((PATCH + 1)) ;;
 esac
+NEW="$MAJOR.$MINOR.$PATCH"
 
-NEW_VERSION="$MAJOR.$MINOR.$PATCH"
-TODAY="$(date +%Y-%m-%d)"
-
-echo "🔖  $CURRENT  →  $NEW_VERSION"
-
-# ── aggiorna VERSION ──────────────────────────────────────────────────────────
-echo "$NEW_VERSION" > "$VERSION_FILE"
-echo "✅  VERSION aggiornato"
-
-# ── aggiorna package.json ─────────────────────────────────────────────────────
-if [[ -f "$PKG_FILE" ]]; then
-  sed -i "0,/\"version\": \"[^\"]*\"/s/\"version\": \"[^\"]*\"/\"version\": \"$NEW_VERSION\"/" "$PKG_FILE"
-  echo "✅  frontend/package.json aggiornato"
+# The release notes are whatever is listed under [Unreleased]
+NOTES="$(awk '/^## \[Unreleased\]/{on=1;next} /^## \[/{on=0} on && /^- ./' CHANGELOG.md)"
+if [[ -z "$NOTES" ]]; then
+  echo "Nothing to release: add entries under '## [Unreleased]' in CHANGELOG.md first." >&2
+  exit 1
 fi
 
-# ── aggiorna APP_VERSION in .env (usata da docker-compose per il container backend)
-if [[ -f "$ENV_FILE" ]]; then
-  if grep -q "^APP_VERSION=" "$ENV_FILE"; then
-    sed -i "s/^APP_VERSION=.*/APP_VERSION=$NEW_VERSION/" "$ENV_FILE"
-  else
-    echo "APP_VERSION=$NEW_VERSION" >> "$ENV_FILE"
-  fi
-  echo "✅  .env — APP_VERSION aggiornato"
-else
-  echo "⚠️   .env non trovato — aggiungi manualmente: APP_VERSION=$NEW_VERSION"
-fi
+# VERSION is the source of truth; backend/VERSION is the copy baked into the image
+echo "$NEW" > VERSION
+echo "$NEW" > backend/VERSION
 
-# ── prepara CHANGELOG ─────────────────────────────────────────────────────────
-PLACEHOLDER="## [$NEW_VERSION] — $TODAY
-### Added
--
+python3 - "$NEW" <<'PY'
+import datetime, pathlib, re, sys
+new = sys.argv[1]
 
-### Fixed
--
+def sub(path, pattern, repl, count):
+    p = pathlib.Path(path)
+    text, n = re.subn(pattern, repl, p.read_text(encoding="utf-8"), count=count)
+    if n:
+        p.write_text(text, encoding="utf-8")
 
-### Changed
--
+sub("frontend/package.json", r'("version": ")[^"]*', rf"\g<1>{new}", 1)
+# package-lock.json repeats the project version twice (top level and packages[""])
+sub("frontend/package-lock.json", r'("name": "moneto",\s+"version": ")[^"]*', rf"\g<1>{new}", 2)
+today = datetime.date.today().isoformat()
+sub("CHANGELOG.md", r"(?m)^## \[Unreleased\]$", f"## [Unreleased]\n\n---\n\n## [{new}] — {today}", 1)
+PY
 
----
+python3 scripts/changelog_json.py
 
-"
+cat <<MSG
 
-# Inserisce il placeholder dopo l'intestazione fissa (prima riga con "## [")
-if grep -q "^## \[" "$CHANGELOG_FILE"; then
-  TMP_FILE="$(mktemp)"
-  awk -v block="$PLACEHOLDER" '
-    /^## \[/ && !done { printf "%s", block; done=1 }
-    { print }
-  ' "$CHANGELOG_FILE" > "$TMP_FILE"
-  mv "$TMP_FILE" "$CHANGELOG_FILE"
-else
-  printf "\n%s" "$PLACEHOLDER" >> "$CHANGELOG_FILE"
-fi
-echo "✅  CHANGELOG.md — intestazione $NEW_VERSION inserita (da completare prima del commit)"
+Version: $CURRENT -> $NEW
 
-# ── riepilogo e prossimi passi ────────────────────────────────────────────────
-echo ""
-echo "──────────────────────────────────────────────"
-echo "  Versione:  $CURRENT  →  $NEW_VERSION"
-echo "──────────────────────────────────────────────"
-echo ""
-echo "Prossimi passi:"
-echo "  1. Compila CHANGELOG.md con le novità di $NEW_VERSION"
-echo "  2. git add VERSION frontend/package.json CHANGELOG.md .env"
-echo "  3. git commit -m \"chore: release v$NEW_VERSION\""
-echo "  4. git tag v$NEW_VERSION"
-echo "  5. docker compose -f docker-compose.prod.yml build && docker compose -f docker-compose.prod.yml up -d"
+Next steps:
+  1. Review the new section in CHANGELOG.md (re-run scripts/changelog_json.py if you edit it)
+  2. git add VERSION backend/VERSION frontend/package.json frontend/package-lock.json CHANGELOG.md frontend/src/data/changelog.json
+  3. git commit -m "chore: release v$NEW" && git tag v$NEW
+  4. Deploy (see doc/DEPLOYMENT.md)
+MSG

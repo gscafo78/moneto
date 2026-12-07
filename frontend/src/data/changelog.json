@@ -1,0 +1,27 @@
+[
+  {
+    "version": "1.0.1",
+    "date": "2026-08-20",
+    "sections": [
+      {
+        "type": "Fixed",
+        "items": [
+          "Corretto il foglio di dettaglio/modifica transazione che si deformava e sbordava dallo schermo su mobile dopo aver inserito una nota: i campi di testo (note, data e altri input dei fogli) avevano font-size sotto i 16px, soglia che fa scattare lo zoom automatico della pagina su iOS/Chrome; portati a 16px per evitarlo.",
+          "Aggiunto scroll interno al foglio di dettaglio transazione quando il contenuto (es. nota lunga) supera l'altezza disponibile, invece di traboccare fuori dal riquadro."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.0.0",
+    "date": "2026-06-22",
+    "sections": [
+      {
+        "type": "Added",
+        "items": [
+          "Started formal version tracking (Moneto was already in production)."
+        ]
+      }
+    ]
+  }
+]

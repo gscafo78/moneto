@@ -14,6 +14,7 @@ import Categories from './pages/Categories'
 import Recurring from './pages/Recurring'
 import Report from './pages/Report'
 import Settings from './pages/Settings'
+import About from './pages/About'
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuthStore()
@@ -46,6 +47,7 @@ export default function App() {
         <Route path="recurring"    element={<Recurring />} />
         <Route path="report"       element={<Report />} />
         <Route path="settings"     element={<Settings />} />
+        <Route path="about"        element={<About />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

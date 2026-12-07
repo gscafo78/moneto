@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, func
+from sqlalchemy import Column, String, Boolean, DateTime, Integer, ForeignKey, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 import uuid
@@ -11,7 +11,11 @@ class User(Base):
     hashed_password = Column(String, nullable=False)
     name = Column(String, nullable=True)
     is_active = Column(Boolean, default=True)
-    totp_secret = Column(String(64), nullable=True)
+    # Versione dei token di sessione: incrementarla revoca tutti i JWT emessi
+    # (cambio password, reset, logout). Il claim `tv` nei token deve corrispondere.
+    token_version = Column(Integer, nullable=False, default=1, server_default="1")
+    # Segreto TOTP cifrato (token Fernet): 255 caratteri
+    totp_secret = Column(String(255), nullable=True)
     totp_enabled = Column(Boolean, default=False, nullable=False)
     currency = Column(String(3), default="EUR", nullable=False, server_default="EUR")
     default_account_id = Column(UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)

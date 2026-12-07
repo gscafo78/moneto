@@ -81,9 +81,16 @@ export const authApi = {
     return data
   },
 
-  async changePassword(current_password: string, new_password: string): Promise<{ detail: string }> {
-    const { data } = await api.post<{ detail: string }>('/auth/change-password', { current_password, new_password })
+  async changePassword(current_password: string, new_password: string): Promise<TokenResponse> {
+    // Il backend revoca le altre sessioni e restituisce subito i token della
+    // sessione corrente (così l'utente non deve rifare il login)
+    const { data } = await api.post<TokenResponse>('/auth/change-password', { current_password, new_password })
     return data
+  },
+
+  async logout(): Promise<void> {
+    // Best effort: revoca le sessioni sul server; il client scarta i token in ogni caso
+    await api.post('/auth/logout')
   },
 }
 

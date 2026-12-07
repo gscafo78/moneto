@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
@@ -18,7 +18,6 @@ async def compute_balances(
     if not account_ids:
         return {}
     as_of = as_of or datetime.now(timezone.utc)
-    account_id_set = set(account_ids)
 
     accounts_result = await db.execute(
         select(Account.id, Account.opening_balance).where(Account.id.in_(account_ids))
@@ -43,23 +42,31 @@ async def compute_balances(
     for account_id, total in sums_result:
         balances[account_id] = balances.get(account_id, Decimal("0")) + (total or Decimal("0"))
 
-    # Transfers: debit source, credit destination
-    transfer_result = await db.execute(
-        select(Transaction.account_id, Transaction.to_account_id, Transaction.amount)
+    # Transfers: debit source, credit destination (aggregate in SQL)
+    debit_result = await db.execute(
+        select(Transaction.account_id, func.sum(Transaction.amount))
         .where(
             Transaction.type == "transfer",
             Transaction.date <= as_of,
-            or_(
-                Transaction.account_id.in_(account_ids),
-                Transaction.to_account_id.in_(account_ids),
-            ),
+            Transaction.account_id.in_(account_ids),
         )
+        .group_by(Transaction.account_id)
     )
-    for src_id, dst_id, amount in transfer_result:
-        if src_id in account_id_set:
-            balances[src_id] = balances.get(src_id, Decimal("0")) - (amount or Decimal("0"))
-        if dst_id and dst_id in account_id_set:
-            balances[dst_id] = balances.get(dst_id, Decimal("0")) + (amount or Decimal("0"))
+    for account_id, total in debit_result:
+        balances[account_id] = balances.get(account_id, Decimal("0")) - (total or Decimal("0"))
+
+    credit_result = await db.execute(
+        select(Transaction.to_account_id, func.sum(Transaction.amount))
+        .where(
+            Transaction.type == "transfer",
+            Transaction.date <= as_of,
+            Transaction.to_account_id.isnot(None),
+            Transaction.to_account_id.in_(account_ids),
+        )
+        .group_by(Transaction.to_account_id)
+    )
+    for account_id, total in credit_result:
+        balances[account_id] = balances.get(account_id, Decimal("0")) + (total or Decimal("0"))
 
     return balances
 
